@@ -1,0 +1,156 @@
+# Routing happens exclusively by the Host header:
+#
+#   pass.nichtsfrei.de     -> vaultwarden      (http://127.0.0.1:8180)
+#   ausgaben.nichtsfrei.de -> ausgabenzettel   (http://127.0.0.1:3000, mTLS)
+#
+# Debugging:
+#   systemctl --user status stack.service
+#   journalctl --user -fu stack-traefik
+#   podman pod ps
+
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: vaultwarden-data
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: stack
+  labels:
+    app: stack
+spec:
+  restartPolicy: Always
+  containers:
+    # --- reverse proxy -----------------------------------------------------
+    - name: traefik
+      image: docker.io/traefik:v3.6
+      args:
+        - --global.checknewversion=false
+      ports:
+        - containerPort: 80
+        - containerPort: 443
+      volumeMounts:
+        # Static config + conf.d/routing.yaml, read from the host so they can
+        # be edited without a new image (traefik watches and reloads them).
+        - name: traefik-config
+          mountPath: /etc/traefik
+          readOnly: true
+        # The served certificate and its key. /var/lib, not /etc: the machine
+        # owns this, the image does not, so a bootc switch leaves it alone.
+        - name: traefik-tls
+          mountPath: /var/lib/traefik
+          readOnly: true
+        # ca.cer in here is what traefik verifies the ausgaben clients against
+        # (tls.options.mtls.clientAuth in conf.d/routing.yaml).
+        - name: ausgabenzettel-certs
+          mountPath: /etc/ausgabenzettel
+          readOnly: true
+      securityContext:
+        allowPrivilegeEscalation: false
+
+    # --- pass.nichtsfrei.de ------------------------------------------------
+    #
+    # Admin panel (/admin). The token is read from a file and its content must
+    # be the Argon2id PHC string, not the secret itself -- with a plain secret
+    # vaultwarden logs "[NOTICE] You are using a plain text ADMIN_TOKEN which
+    # is insecure". How to make one on the machine, as the user that runs the
+    # stack (the command needs a real terminal, piping into it without -t
+    # panics with "No such device or address"):
+    #
+    #   podman run -i -t --rm --entrypoint /vaultwarden \
+    #       docker.io/vaultwarden/server:1.37.5 hash
+    #   # asks "Password:" / "Confirm Password:", then prints:
+    #   #   ADMIN_TOKEN='$argon2id$v=19$m=65540,t=3,p=4$...$...'
+    #   # `hash --preset owasp` exists too (19MiB/2/1) and is weaker than the
+    #   # default bitwarden preset (65536KiB/3/4); the default is fine here.
+    #
+    #   install -d -m 700 /var/lib/vaultwarden
+    #   printf '%s\n' '$argon2id$v=19$m=65540,t=3,p=4$...$...' \
+    #       > /var/lib/vaultwarden/admin-token
+    #   chmod 600 /var/lib/vaultwarden/admin-token
+    #   # Only the $argon2id$... string goes into the file: no quotes, no
+    #   # ADMIN_TOKEN= prefix. The host user must be able to read it.
+    #
+    - name: vaultwarden
+      image: docker.io/vaultwarden/server:1.37.5
+      env:
+        - name: DOMAIN
+          value: https://pass.nichtsfrei.de
+        - name: SIGNUPS_ALLOWED
+          value: "false"
+        # 80 and 8080 belong to traefik inside the shared pod network.
+        - name: ROCKET_PORT
+          value: "8180"
+        - name: ADMIN_TOKEN_FILE
+          value: /var/lib/vaultwarden/admin-token
+      ports:
+        - containerPort: 8180
+      volumeMounts:
+        - name: vaultwarden-data
+          mountPath: /data
+        - name: vaultwarden-admin
+          mountPath: /var/lib/vaultwarden
+          readOnly: true
+
+    # --- ausgaben.nichtsfrei.de --------------------------------------------
+    - name: ausgabenzettel
+      image: ghcr.io/nichtsfrei/ausgabenzettel:main
+      env:
+        # Loopback only: reachable through traefik, never directly.
+        - name: AUSGABENZETTEL_LISTENING
+          value: 127.0.0.1:3000
+      ports:
+        - containerPort: 3000
+      volumeMounts:
+        # Same paths as the previous ausgabenzettel.service, so an existing
+        # installation keeps working:
+        #   /etc/ausgabenzettel     certificates. Traefik only reads ca.cer
+        #                           from here (to verify connecting clients);
+        #                           whatever the backend used to terminate TLS
+        #                           itself can stay.
+        #   /var/lib/ausgabenzettel data (git backed uploads)
+        - name: ausgabenzettel-certs
+          mountPath: /etc/ausgabenzettel
+          readOnly: true
+        - name: ausgabenzettel-data
+          mountPath: /var/lib/ausgabenzettel
+
+  volumes:
+    - name: traefik-config
+      hostPath:
+        path: /etc/traefik
+        type: Directory
+    # type Directory on purpose: without the certificate in place the pod
+    # refuses to start instead of quietly serving a self signed one.
+    - name: traefik-tls
+      hostPath:
+        path: /var/lib/traefik
+        type: Directory
+    - name: vaultwarden-data
+      persistentVolumeClaim:
+        claimName: vaultwarden-data
+    - name: ausgabenzettel-certs
+      hostPath:
+        path: /etc/ausgabenzettel
+        type: Directory
+    - name: ausgabenzettel-data
+      hostPath:
+        path: /var/lib/ausgabenzettel
+        type: DirectoryOrCreate
+
+    # Holds only the vaultwarden admin token file. DirectoryOrCreate so a
+    # fresh machine still plays the manifest; vaultwarden itself exits until
+    # the file inside it exists.
+    - name: vaultwarden-admin
+      hostPath:
+        path: /var/lib/vaultwarden
+        type: DirectoryOrCreate

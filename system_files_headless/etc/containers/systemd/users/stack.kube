@@ -1,0 +1,54 @@
+# Quadlet unit: turns stack.yaml into stack.service for the *user* manager of
+# every login/lingering user (that is why this lives under
+# /etc/containers/systemd/users/ and not /etc/containers/systemd/).
+#
+# Generated command, roughly:
+#   podman kube play --replace --service-container=true \
+#     --annotation=io.containers.autoupdate=registry \
+#     --publish 8080:80 --publish 8443:443 stack.yaml
+#
+# Managed with: systemctl --user {status,restart,stop} stack.service
+#
+# To pin it to a single account instead of all users, move this file and
+# stack.yaml to /etc/containers/systemd/users/<uid>/.
+
+[Unit]
+Description=Nichtsfrei stack (traefik + vaultwarden + ausgabenzettel)
+# Rootless helper that waits for the *system* network-online.target, see
+# /usr/lib/systemd/user/podman-user-wait-network-online.service. Without it the
+# first start after boot can race DNS and the image pulls.
+Wants=podman-user-wait-network-online.service
+After=podman-user-wait-network-online.service
+
+[Kube]
+Yaml=stack.yaml
+SetWorkingDirectory=yaml
+
+# The only two ports that leave this machine. Everything else stays inside the
+# pod network namespace. The host side stays unprivileged (8080/8443 is what
+# the router in front of the box forwards to), the container side is 80/443 so
+# that https redirects do not leak a port into the Location header.
+PublishPort=8080:80
+PublishPort=8443:443
+
+# podman-auto-update.timer (enabled below) checks the images daily and restarts
+# this unit when something changed.
+AutoUpdate=registry
+
+# Deliberately NOT setting KubeDownForce=true: that would pass --force to
+# `podman kube down` on stop and throw away the named volumes
+# (vaultwarden-data!).
+
+[Service]
+Restart=always
+RestartSec=10
+
+# Enablement needs no extra symlink: the quadlet generator applies [Install]
+# itself (verified with podman 6.2.1 - it writes
+# $XDG_RUNTIME_DIR/systemd/generator.early/default.target.wants/stack.service).
+# Do NOT add /etc/systemd/user/default.target.wants/stack.service -> this file:
+# /etc is searched before the generator output, so systemd would parse this
+# quadlet file as the unit itself, find no ExecStart, and the pod would not come
+# up after a reboot.
+[Install]
+WantedBy=default.target

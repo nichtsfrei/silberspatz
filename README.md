@@ -85,13 +85,28 @@ This is a specialized Fedora Silverblue image that I've customized for my own ne
 ```
 silberspatz/
 ├── README.md            # This file
+├── HEADLESS.md          # Headless server image: services, ports, certificates, operations
 ├── Justfile           # Build automation
 ├── Containerfile        # Image build definition
+├── headless.Containerfile # Server (no desktop) image definition
 ├── build_files/         # Build scripts and utilities
 ├── disk_config/         # Disk image configurations
 ├── system_files/        # System configuration files
+├── system_files_headless/ # Server configuration: quadlet pod, traefik, setup scripts
 └── LICENSE            # License information
 ```
+
+## Headless Server Image
+
+`ghcr.io/nichtsfrei/silberspatz:headless` is the same base without the desktop:
+ssh plus a rootless podman pod (traefik, vaultwarden, ausgabenzettel) started by
+user-scope systemd through Quadlet. Routing is by `Host` header, traefik
+terminates TLS with the wildcard certificate from the IONOS dashboard and checks
+client certificates for the ausgabenzettel route.
+
+See [HEADLESS.md](HEADLESS.md) for the port mapping, the first-time setup
+(certificates, the client CA and the vaultwarden admin token are created on the
+machine, never in git), update behaviour and the traefik v3 gotchas.
 
 ## Building from Source
 

@@ -1,0 +1,54 @@
+http:
+  routers:
+    pass:
+      rule: Host(`pass.nichtsfrei.de`)
+      entryPoints:
+        - websecure
+      service: vaultwarden
+      tls: {}
+
+    ausgabenzettel:
+      rule: Host(`ausgaben.nichtsfrei.de`)
+      entryPoints:
+        - websecure
+      service: ausgabenzettel
+      middlewares:
+        - client-identity
+      tls:
+        options: mtls
+
+  services:
+    vaultwarden:
+      loadBalancer:
+        servers:
+          - url: http://127.0.0.1:8180
+    ausgabenzettel:
+      loadBalancer:
+        servers:
+          - url: http://127.0.0.1:3000
+
+  middlewares:
+    # Verified against traefik v3.6: with this middleware the backend receives
+    #
+    #   X-Forwarded-Tls-Client-Cert-Info: Subject="CN=hausi";Issuer="CN=..."
+    #
+    # URL-encoded (`Subject%3D%22CN%3Dhausi%22%3B...`), so percent-decode it
+    # first. `pem: true` instead of `info:` sends the whole certificate as
+    # X-Forwarded-Tls-Client-Cert. A client that sends this header itself gets
+    # it overwritten by traefik (checked), and a client without a certificate
+    # never reaches the service at all because of tls.options.mtls below.
+    client-identity:
+      passTLSClientCert:
+        info:
+          subject:
+            commonName: true
+tls:
+  certificates:
+    - certFile: /var/lib/traefik/tls/fullchain.crt
+      keyFile: /var/lib/traefik/tls/nichtsfrei.key
+
+  options:
+    mtls:
+      clientAuth:
+        caFiles:
+          - /var/lib/traefik/tls/ausgabenzettel-ca.cer

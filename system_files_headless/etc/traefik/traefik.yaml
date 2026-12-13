@@ -1,0 +1,59 @@
+# Traefik static configuration for the silberspatz headless stack.
+# Mounted into the container as /etc/traefik, so this file is picked up as the
+# static configuration without any command line flags.
+#
+# The router in front of this box owns the public ports and forwards
+# :80 -> :8080 and :443 -> :8443, and stack.kube publishes those host ports
+# onto 80/443 here. Nothing on the host needs a privileged port: rootless
+# podman gives the container CAP_NET_BIND_SERVICE in its own namespace, which
+# is enough for traefik to bind 80/443 inside the pod.
+#
+# 80/443 (and not 8080/8443) inside the container is deliberate: v3 dropped
+# redirections.entryPoint.port, so the port in the Location header of the
+# https redirect is derived from the entrypoint address. With :8443 here every
+# redirect would advertise https://pass.nichtsfrei.de:8443/.
+#
+# Routing and everything about certificates lives in conf.d/routing.yaml.
+#
+# No certificate resolver is configured, traefik serves the wildcard
+# certificate from the IONOS dashboard out of /var/lib/traefik/tls. The IONOS
+# ACME CA was tried
+# first and cannot be used for this box: it refused an order for
+# [pass.nichtsfrei.de ausgaben.nichtsfrei.de] with "The list of domains is not
+# valid for a certificate", and asking for the wildcard it is entitled to is
+# impossible with an httpChallenge (a wildcard may only be validated with
+# dns-01). Renewal is therefore a manual swap, see routing.yaml.
+#
+# Two traefik v3 facts worth remembering while editing any of this, both
+# verified with the v3.6 binary:
+#
+#   * Environment variables and command line flags are ignored as soon as a
+#     static configuration file is found, so nothing here can be injected from
+#     stack.yaml. With a file present, `--entrypoints.web.address` is ignored
+#     too.
+#   * One unknown key in a dynamic file discards that whole file, and traefik
+#     carries on serving whatever it loaded before ("field not found, node:
+#     xyz"). `stack-check` looks for exactly that.
+
+entryPoints:
+  web:
+    address: ":80"
+    http:
+      redirections:
+        entryPoint:
+          to: websecure
+          scheme: https
+          permanent: true
+
+  websecure:
+    address: ":443"
+    http:
+      tls: {}
+
+providers:
+  file:
+    directory: /etc/traefik/conf.d
+    watch: true
+
+log:
+  level: INFO
