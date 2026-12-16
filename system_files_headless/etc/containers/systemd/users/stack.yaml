@@ -108,15 +108,28 @@ spec:
         # Loopback only: reachable through traefik, never directly.
         - name: AUSGABENZETTEL_LISTENING
           value: 127.0.0.1:3000
+        # Plain HTTP: traefik terminates TLS *and* the client-certificate check
+        # for this route, so the backend must not speak TLS itself -- the
+        # routing.yaml backend url is http://127.0.0.1:3000. With `none` the
+        # backend also stops looking for server.cer/server.key/ca.cer; the
+        # upstream docs call `none` development-only, here it is safe because
+        # nothing reaches this socket except traefik, and the client CA is
+        # still enforced upstream (tls.options.mtls + client-identity
+        # middleware -> X-Forwarded-Tls-Client-Cert-Info).
+        # Anything but `mTLS`/`none` (case-insensitive) aborts startup.
+        - name: AUSGABENZETTEL_TLS_MODE
+          value: "none"
       ports:
         - containerPort: 3000
       volumeMounts:
         # Same paths as the previous ausgabenzettel.service, so an existing
         # installation keeps working:
-        #   /etc/ausgabenzettel     certificates. Traefik only reads ca.cer
-        #                           from here (to verify connecting clients);
-        #                           whatever the backend used to terminate TLS
-        #                           itself can stay.
+        #   /etc/ausgabenzettel     certificates. With AUSGABENZETTEL_TLS_MODE
+        #                           =none the backend reads nothing from here;
+        #                           the mount stays because Traefik reads
+        #                           ca.cer out of it (to verify connecting
+        #                           clients) and the old server.cer/server.key
+        #                           are harmless leftovers.
         #   /var/lib/ausgabenzettel data (git backed uploads)
         - name: ausgabenzettel-certs
           mountPath: /etc/ausgabenzettel
